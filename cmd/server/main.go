@@ -1,0 +1,287 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gin-contrib/cors"
+	"github.com/gin-gonic/gin"
+
+	"xboard-middleware/internal/config"
+	"xboard-middleware/internal/crypto"
+	"xboard-middleware/internal/handler"
+	"xboard-middleware/internal/httpmw"
+	"xboard-middleware/internal/pathmap"
+	"xboard-middleware/internal/proxy"
+)
+
+// Version is overridden at build time via -ldflags="-X main.Version=v1.0.0".
+var Version = "dev"
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "init":
+			if err := runInit(os.Args[2:]); err != nil {
+				log.Fatalf("init: %v", err)
+			}
+			return
+		case "version", "-version", "--version":
+			printVersion()
+			return
+		case "help", "-help", "--help", "-h":
+			printHelp()
+			return
+		}
+	}
+
+	envFile := flag.String("env-file", "", "path to .env file (default: ./.env next to the binary)")
+	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		printVersion()
+		return
+	}
+
+	cfg, err := config.Load(*envFile)
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+
+	cph, err := crypto.NewCipher(cfg.SecPassword)
+	if err != nil {
+		log.Fatalf("crypto: %v", err)
+	}
+
+	pm := pathmap.New(cfg.SecPassword)
+
+	bal, err := proxy.NewBalancer(cfg)
+	if err != nil {
+		log.Fatalf("balancer: %v", err)
+	}
+	rootCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if cfg.HealthCheckEnabled {
+		bal.StartHealthChecks(rootCtx)
+	}
+
+	if strings.ToLower(cfg.LogLevel) == "debug" {
+		gin.SetMode(gin.DebugMode)
+	} else {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
+	r := gin.New()
+	r.Use(gin.Recovery())
+
+	if len(cfg.TrustedProxies) > 0 {
+		_ = r.SetTrustedProxies(cfg.TrustedProxies)
+	} else {
+		_ = r.SetTrustedProxies(nil)
+	}
+
+	r.Use(cors.New(cors.Config{
+		AllowOrigins:     cfg.AllowedOrigins,
+		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With", "x-salt", "x-encrypt-response"},
+		ExposeHeaders:    []string{"Content-Length", "x-encrypt-response"},
+		AllowCredentials: false,
+		MaxAge:           12 * time.Hour,
+	}))
+
+	// Admin-only endpoints. Hidden behind X-Admin-Token; if ADMIN_TOKEN is
+	// not set in the environment, AdminGate 404s every request — so the
+	// /admin/* prefix is invisible to public scanners.
+	adminToken := os.Getenv("ADMIN_TOKEN")
+	admin := r.Group("/admin", httpmw.AdminGate(adminToken))
+	admin.GET("/status", handler.Status(cfg, bal))
+	admin.GET("/healthz", handler.HealthZ(bal))
+	admin.GET("/pathmap", handler.Pathmap(cfg.SecPassword))
+
+	// Final dispatcher: a small middleware-handled API + fallthrough to
+	// reverse proxy. After Encrypt has resolved any obfuscated SHA-1
+	// path back to its real `/api/v1/...` form, we check whether the
+	// path is one we serve locally (e.g. /api/v1/scloud/display) and
+	// short-circuit; otherwise we forward to the Xboard backend.
+	dispatch := func(c *gin.Context) {
+		switch c.Request.URL.Path {
+		case "/api/v1/scloud/display":
+			c.JSON(http.StatusOK, gin.H{
+				"status":  "success",
+				"message": "操作成功",
+				"data": gin.H{
+					"latency_discount": cfg.LatencyDiscount,
+					"latency_floor_ms": cfg.LatencyFloorMs,
+				},
+				"error": nil,
+			})
+			return
+		}
+		proxy.Handler(bal, cfg.ProxyTimeout)(c)
+	}
+
+	// Proxy chain — order matters:
+	//   1. InjectCipher: makes cipher available downstream
+	//   2. Encrypt:      decode salt header, decrypt body/query, resolve path
+	//   3. ValidatePath: 404 anything not under /api/v1/* (after resolve)
+	//   4. Buffer + maybe-encrypt response wrapper
+	//   5. Dispatcher: middleware-local handler OR reverse proxy
+	chain := []gin.HandlerFunc{
+		httpmw.InjectCipher(cph),
+		httpmw.Encrypt(cph, pm, cfg.EncryptedRequestOnly),
+		httpmw.ValidatePath(),
+		httpmw.BufferAndMaybeEncrypt(),
+		dispatch,
+	}
+
+	mws := chain[:len(chain)-1]
+	final := chain[len(chain)-1]
+	api := r.Group("/api/v1", mws...)
+	api.Any("/*path", final)
+
+	// Anything else — including obfuscated 40-char SHA-1 paths at the root,
+	// and any garbage probes — goes through the same chain. Encrypt rewrites
+	// SHA-1 paths to /api/v1/*; ValidatePath 404s anything that isn't.
+	r.NoRoute(chain...)
+
+	addr := fmt.Sprintf(":%d", cfg.Port)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("xboard-middleware listening on %s", addr)
+		log.Printf("backends: %d configured", len(bal.Backends()))
+		for _, bk := range bal.Backends() {
+			log.Printf("  - %s (weight=%d)", bk.URL, bk.Weight)
+		}
+		if cfg.EnablePathMap {
+			log.Printf("path obfuscation: enabled (clients may send sha1(path#password) instead of /api/v1/...)")
+		}
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	<-stop
+	log.Println("shutting down...")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+func printVersion() {
+	fmt.Printf("xboard-middleware %s (%s/%s, %s)\n", Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+}
+
+func printHelp() {
+	fmt.Println(`xboard-middleware — encrypted forwarder for Xboard panels.
+
+Usage:
+  middleware [--env-file PATH]   start the server (config from .env / env vars)
+  middleware init [--force]      generate .env beside the binary with a random SEC_PASSWORD
+  middleware version             print version and exit
+  middleware help                show this help
+
+Required env: SEC_PASSWORD, BACKEND_URLS. See .env.example.`)
+}
+
+// runInit writes a starter .env next to the binary, with a freshly
+// generated SEC_PASSWORD and placeholder BACKEND_URLS.
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	force := fs.Bool("force", false, "overwrite existing .env")
+	out := fs.String("out", "", "output path (default: .env beside the binary)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	target := *out
+	if target == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("locate binary: %w", err)
+		}
+		target = filepath.Join(filepath.Dir(exe), ".env")
+	}
+
+	if _, err := os.Stat(target); err == nil && !*force {
+		return fmt.Errorf("%s already exists (pass --force to overwrite)", target)
+	}
+
+	pwBytes := make([]byte, 24)
+	if _, err := rand.Read(pwBytes); err != nil {
+		return fmt.Errorf("generate password: %w", err)
+	}
+	password := hex.EncodeToString(pwBytes)
+
+	adminBytes := make([]byte, 16)
+	if _, err := rand.Read(adminBytes); err != nil {
+		return fmt.Errorf("generate admin token: %w", err)
+	}
+	adminToken := hex.EncodeToString(adminBytes)
+
+	body := fmt.Sprintf(`# xboard-middleware — generated by 'middleware init' on %s
+#
+# Required: fill in BACKEND_URLS with your Xboard panel address(es).
+# The client must use the SAME SEC_PASSWORD as below.
+
+PORT=3000
+
+# One or more Xboard backends, comma-separated. Optional |weight per item.
+# BACKEND_URLS=https://panel.example.com,https://panel-backup.example.com|2
+BACKEND_URLS=https://CHANGE-ME.example.com
+
+SEC_PASSWORD=%s
+
+# Reject plaintext (no x-salt) requests once your client is confirmed.
+ENCRYPTED_REQUEST_ONLY=false
+ENABLE_PATH_MAP=true
+
+HEALTH_CHECK_ENABLED=true
+HEALTH_CHECK_INTERVAL_SECONDS=30
+HEALTH_CHECK_TIMEOUT_SECONDS=5
+HEALTH_CHECK_PATH=/api/v1/guest/comm/config
+
+PROXY_TIMEOUT_SECONDS=30
+
+ALLOWED_ORIGINS=*
+# Set to 127.0.0.1 (or your panel proxy IP/CIDR) when fronted by Nginx
+# so X-Forwarded-For is honoured.
+TRUSTED_PROXIES=127.0.0.1
+
+LOG_LEVEL=info
+
+# Token for /admin/status, /admin/healthz, /admin/pathmap.
+# Pass via header  X-Admin-Token: %[3]s
+# Or via URL query ?token=%[3]s   (bookmark-friendly)
+# Leave blank to fully disable /admin/*.
+ADMIN_TOKEN=%[3]s
+`, time.Now().Format("2006-01-02 15:04:05"), password, adminToken)
+
+	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", target, err)
+	}
+	fmt.Printf("wrote %s\n", target)
+	fmt.Printf("  SEC_PASSWORD = %s\n", password)
+	fmt.Printf("  ADMIN_TOKEN  = %s\n", adminToken)
+	fmt.Println("  BACKEND_URLS = (placeholder, edit before starting)")
+	return nil
+}

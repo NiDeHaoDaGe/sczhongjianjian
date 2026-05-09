@@ -1,0 +1,22 @@
+[Unit]
+Description=Xboard encrypted middleware
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# EDIT these two paths to match where you uploaded the binary.
+# The binary auto-loads `.env` from the same directory.
+WorkingDirectory=/www/server/xboard-middleware
+ExecStart=/www/server/xboard-middleware/middleware
+
+# EDIT to whatever user you want to run as (www on Baota, or root).
+User=www
+Group=www
+
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

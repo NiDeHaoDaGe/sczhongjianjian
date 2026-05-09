@@ -1,0 +1,47 @@
+# Build artefacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Local middleware binary (built by `go build`)
+/middleware
+/middleware-*
+/probe.exe
+/probe
+/manifest-encrypt.exe
+/manifest-encrypt
+
+# Distribution staging
+/dist/
+
+# OSS manifest blobs (encrypted output of manifest-encrypt — these
+# are public OSS objects, no need to commit)
+manifest.bin
+*.manifest.bin
+
+# Go modules
+/vendor/
+*.test
+*.out
+go.work
+go.work.sum
+
+# Environment + secrets — NEVER commit. The .env.example is fine
+# as a template; the real .env stays on the deployment box only.
+.env
+.env.local
+*.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# Logs
+*.log

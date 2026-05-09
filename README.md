@@ -1,0 +1,314 @@
+# xboard-middleware
+
+Encrypted-forwarding middleware for [Xboard](https://github.com/cedar2025/Xboard).
+
+The client speaks AES-128-GCM to this middleware. The middleware decrypts,
+resolves obfuscated paths, then transparently proxies to one or more Xboard
+instances. Responses can optionally be encrypted back to the client. Wire
+format is byte-compatible with
+[`dc8683/v2board-service-security`](https://github.com/dc8683/v2board-service-security)
+so existing JS clients keep working.
+
+The middleware is a pure forwarder: rate limiting, CAPTCHA, abuse logging
+etc. are left to the Xboard panel itself.
+
+## Features
+
+- **AES-128-GCM** request/response encryption with PBKDF2-derived key
+- **Path obfuscation** — clients may send `sha1(path#password)` instead of `/api/v1/...`
+- **Full Xboard v1 coverage** — every Passport/Guest/User/Client route is forwarded
+- **Multi-backend pool** with weighted round-robin and active health checks
+- Single static binary, distroless Docker image, ~10 MB
+
+## Quick start
+
+```bash
+cp .env.example .env
+# edit BACKEND_URLS and SEC_PASSWORD, at minimum
+
+go run ./cmd/server
+# or
+docker compose up -d
+```
+
+Visit `http://localhost:3000/` for the status page.
+
+## Wire protocol (client side)
+
+### Request
+
+```
+POST /api/v1/passport/auth/login
+x-salt:              base64(12-byte random IV)
+x-encrypt-response:  1                # optional — opt in to encrypted response
+content-type:        application/json # not strictly required
+
+<base64( AES-128-GCM(plaintextJSON, key, iv) )>
+```
+
+`key` is derived from the shared `SEC_PASSWORD`:
+
+```
+key = PBKDF2-HMAC-SHA256(password, salt=password, iter=10000, dkLen=16)
+```
+
+### Response
+
+If `x-encrypt-response: 1` was sent, the body is base64 ciphertext encrypted
+with the **same iv** the client supplied; decrypt with the same key.
+Otherwise the body is plaintext JSON straight from Xboard.
+
+### Path obfuscation
+
+Instead of `POST /api/v1/passport/auth/login`, the client may send:
+
+```
+POST /<sha1_hex(`/api/v1/passport/auth/login#<SEC_PASSWORD>`)>
+```
+
+The middleware resolves the hash and forwards to the real path.
+
+The full mapping table is exposed at `GET /admin/pathmap` (requires
+`X-Admin-Token` header matching `ADMIN_TOKEN` env var) for development.
+
+## Endpoints exposed by the middleware itself
+
+For stealth, **the only public-visible response from any unrecognised path
+is a generic `404 Not Found` page that is byte-identical to nginx's default**.
+Probes can't tell whether a path doesn't exist, lacks `x-salt`, fails to
+decrypt, or is admin-gated — they all look the same.
+
+| Method | Path | Visibility | Purpose |
+|--------|------|------------|---------|
+| `*` | `/api/v1/*` | always (encrypted or plaintext per `ENCRYPTED_REQUEST_ONLY`) | reverse proxy to Xboard |
+| `*` | `/<sha1_hex>` | encrypted only | obfuscated alias for `/api/v1/...` |
+| `GET` | `/admin/status` | requires admin token | HTML status page |
+| `GET` | `/admin/healthz` | requires admin token | JSON liveness |
+| `GET` | `/admin/pathmap` | requires admin token | obfuscated → real path table |
+
+When `ADMIN_TOKEN` is unset, the entire `/admin/*` prefix returns 404 too.
+
+The token can be supplied either as the header `X-Admin-Token: <value>` or
+as the query string `?token=<value>` — the latter for browser bookmarks
+where adding a custom header isn't practical. Treat the URL form as a
+secret: it appears in browser history and any reverse-proxy access log.
+
+For maximum stealth, set `ENCRYPTED_REQUEST_ONLY=true` once your client is
+confirmed to encrypt — the middleware will then reject every plaintext
+request with the same generic 404, and the only paths that elicit a real
+response are obfuscated SHA-1 hashes carrying a valid `x-salt`.
+
+## Configuration
+
+See [`.env.example`](.env.example) for every option. The two required values:
+
+| Var | Required | Description |
+|-----|----------|-------------|
+| `BACKEND_URLS` | yes | Comma-separated list, optional `\|weight` per item |
+| `SEC_PASSWORD` | yes | Shared secret with the client, ≥ 16 chars recommended |
+
+## Build
+
+```bash
+# Local binary
+go build -o middleware ./cmd/server
+
+# Docker
+docker build -t xboard-middleware .
+
+# Cross-compile every supported platform into ./dist
+./scripts/build-all.sh         # bash (Linux / macOS / WSL)
+./scripts/build-all.ps1        # PowerShell (Windows)
+```
+
+Pre-built binaries (Linux amd64/arm64, macOS amd64/arm64, Windows amd64)
+end up in `./dist/` with a matching `SHA256SUMS` file.
+
+## Deploy on a Linux server (Baota panel)
+
+It's a single static binary with one `.env` file beside it. Drop it on the
+server and let any process supervisor — Baota's *进程守护管理器*,
+supervisord, pm2, systemd — keep it alive.
+
+### 1. Upload the binary
+
+Pick the right file from `dist/` for the server's CPU and upload to a
+folder of your choice. A common layout:
+
+```
+/www/server/xboard-middleware/
+    middleware              # the binary (renamed from middleware-linux-amd64)
+    .env                    # generated in step 2
+```
+
+```bash
+chmod +x /www/server/xboard-middleware/middleware
+```
+
+### 2. Generate `.env`
+
+Run the bundled `init` command once to write a `.env` next to the binary,
+with a freshly randomised `SEC_PASSWORD`:
+
+```bash
+cd /www/server/xboard-middleware
+./middleware init
+```
+
+Open `.env` and set `BACKEND_URLS` to your Xboard panel address. Save the
+`SEC_PASSWORD` — your client must use the same one.
+
+### 3. Hand it to a process supervisor
+
+#### Baota 进程守护管理器 (recommended)
+
+In the Baota panel install the *进程守护管理器* plugin, then *添加守护进程*:
+
+| Field | Value |
+|---|---|
+| 名称 | `xboard-middleware` |
+| 启动用户 | `www` (or `root`) |
+| 运行目录 | `/www/server/xboard-middleware` |
+| 启动命令 | `/www/server/xboard-middleware/middleware` |
+| 进程数量 | `1` |
+
+Save → start. The plugin auto-restarts on crash and gives you a web log
+viewer.
+
+#### systemd (alternative)
+
+A reference unit lives at `scripts/xboard-middleware.service`. Adjust
+`WorkingDirectory` / `ExecStart` / `User` to match your layout, then:
+
+```bash
+sudo cp scripts/xboard-middleware.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now xboard-middleware
+```
+
+### 4. Front it with HTTPS in Baota
+
+Don't expose port 3000 directly. Add a site for your domain in Baota,
+go to *设置 → 反向代理*, forward to `http://127.0.0.1:3000`, and apply
+a free Let's Encrypt cert. Clients then hit
+`https://your-domain/api/v1/...` (or the obfuscated hash path) and
+Baota terminates TLS in front of the middleware.
+
+### Updating
+
+Replace the binary with the new build and tell the supervisor to restart
+the process. `.env` stays untouched.
+
+### CLI cheat sheet
+
+```bash
+./middleware             # start (auto-loads ./.env beside binary)
+./middleware init        # write .env with a random SEC_PASSWORD
+./middleware version     # print build version
+./middleware help        # usage
+```
+
+## OSS endpoint manifest (rotation without a client release)
+
+The SCloud client picks its API host from three sources, probed in
+priority order:
+
+1. **OSS-hosted manifest** — list of URLs in `AppConfig.ossManifestUrls`
+   (client-side `lib/config.dart`). Each URL serves plain JSON.
+   First manifest that parses cleanly wins.
+2. **Hardcoded middleware** — `AppConfig.apiEndpoints`. Always-available
+   fallback when every OSS bucket is unreachable but the build-time
+   middleware is still up.
+3. **Hardcoded direct panel** — `AppConfig.panelEndpoints`. Last-resort
+   fallback if every OSS bucket *and* every middleware host is dead.
+   The client auto-detects this case at probe time and switches
+   itself into plain (un-encrypted) mode — traffic is "only" HTTPS,
+   not double-wrapped. Backward-compatible with stock Xboard panels
+   that don't run the middleware at all.
+
+The manifest is plain JSON — no encryption pipeline. The endpoints
+it advertises are transport hostnames that an observer learns
+anyway from the very first TLS handshake; encrypting them would
+obscure something already public. The traffic worth protecting —
+subscription, node IPs, auth tokens — flows AES-128-GCM-encrypted
+*over* those transport endpoints via `SEC_PASSWORD` (see "Wire
+protocol" above).
+
+### Manifest format
+
+```json
+[
+  "https://m1.example.com",
+  "https://m2.example.com"
+]
+```
+
+That's it — a bare JSON array of URL strings. Each entry can be
+either a middleware host (ideal) or a direct Xboard panel URL —
+the client auto-detects which one the endpoint speaks at probe
+time. Mix freely.
+
+(The legacy `{"endpoints": [...]}` wrapper is still accepted for
+manifests already in production, but new manifests should use the
+bare-array shape.)
+
+### Hosting
+
+Drop the JSON file on any public-read static host:
+
+- Aliyun OSS / Tencent COS / Cloudflare R2 — set the object ACL to
+  public-read, copy the public URL.
+- GitHub Pages / a plain Nginx site — same idea.
+- Use HTTPS so the client trusts the response.
+
+Put the resulting URL(s) in the client's `AppConfig.ossManifestUrls`
+const. List two or three independent buckets / origins so a single-
+provider outage doesn't break new installs.
+
+### Auto-detect: encrypted vs plain
+
+`XboardClient._pickEndpoint` probes each candidate twice:
+
+1. **Encrypted probe** — POST `/<sha1(/api/v1/guest/comm/config#password)>`
+   with an AES-128-GCM body. Only a host running the middleware will
+   200 this — the path doesn't exist on a stock panel.
+2. **Plain probe** — GET `/api/v1/guest/comm/config`. Stock Xboard
+   responds; if the body shape matches `{data: ...}` we treat the
+   host as a panel and run the entire client in plain mode (no path
+   obfuscation, no body encryption).
+
+First answer wins. This is what makes a manifest entry like
+`"https://panel.example.com"` (a direct panel) work without the
+client knowing in advance which mode to use.
+
+### Rotation runbook
+
+1. Stand up the new middleware host(s).
+2. Update the JSON manifest with the new endpoint list.
+3. Upload the new manifest to *every* OSS bucket the client knows
+   about (overwrite the old object). The client tries them in order
+   and uses the first one that parses — a stale earlier-listed
+   bucket will mask later ones until refreshed.
+4. Existing clients pick up the new list on their **next launch** (no
+   server-push). For an emergency rotation, force users to relaunch
+   via the panel's `/client/app/getVersion` "force" flag.
+5. Decommission the old middleware host only after at least one
+   client-launch cycle has passed (a few hours minimum, ideally a
+   week so dormant installs catch up).
+
+## Architecture
+
+```
+client                middleware                       xboard
+  │   x-salt + AES        │                                │
+  │ ───────────────────►  │ Encrypt        decrypt body    │
+  │                       │ BufferResp     ──────────────► │
+  │                       │ Proxy          forward         │
+  │                       │ ◄────────────── plaintext JSON │
+  │ ◄─────────────────── encrypt response (if requested)   │
+```
+
+## Status
+
+Phase 1 (this repo) — middleware. Done.
+Phase 2 — Flutter desktop client (Mihomo core). Up next.

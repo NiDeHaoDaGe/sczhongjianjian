@@ -1,0 +1,14 @@
+services:
+  middleware:
+    build: .
+    image: xboard-middleware:latest
+    container_name: xboard-middleware
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "/app/middleware", "--help"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
