@@ -116,6 +116,16 @@ func main() {
 	// path back to its real `/api/v1/...` form, we check whether the
 	// path is one we serve locally (e.g. /api/v1/scloud/display) and
 	// short-circuit; otherwise we forward to the Xboard backend.
+	//
+	// Subscribe hook: Xboard's /client/subscribe controller picks YAML
+	// format from either ?flag= or User-Agent. Browser UA + missing
+	// flag => stripped Clash YAML with no anytls / hysteria2 / vless+xtls.
+	// We inject ?flag=meta server-side so the client never has to know
+	// or send it (client→middleware traffic stays uniform; subscribe
+	// requests fingerprint-match every other API call). Only fills it
+	// in if the client didn't already pass a flag — power users can
+	// still override with flag=clash etc.
+	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout)
 	dispatch := func(c *gin.Context) {
 		switch c.Request.URL.Path {
 		case "/api/v1/scloud/display":
@@ -129,8 +139,14 @@ func main() {
 				"error": nil,
 			})
 			return
+		case "/api/v1/client/subscribe":
+			q := c.Request.URL.Query()
+			if q.Get("flag") == "" {
+				q.Set("flag", "meta")
+				c.Request.URL.RawQuery = q.Encode()
+			}
 		}
-		proxy.Handler(bal, cfg.ProxyTimeout)(c)
+		proxyHandler(c)
 	}
 
 	// Proxy chain — order matters:
