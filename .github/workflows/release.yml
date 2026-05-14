@@ -1,0 +1,123 @@
+name: Release
+
+# 中间件交叉编译 + 自动发布 GitHub Release。
+#
+# 触发：
+#   * 推 v* 形式的 tag（`git tag v1.0.0 && git push origin v1.0.0`）
+#     → 一次构建出 5 个平台二进制 + SHA256SUMS，附到该 tag 对应的
+#       GitHub Release。
+#   * 也可以从 Actions 标签页手动 Run workflow（不会发 Release，
+#     只把二进制留在 Actions Artifact 里 30 天，给开发者拿"快照
+#     版本"用）。
+#
+# 解决的问题：以前要手动在本地 `go build` 然后 scp 上服务器，每次
+# 都得记得"我有没有重新编译"。改完代码 push tag → 部署 ssh 上去
+# `wget` Release 资源 → 重启服务。没有"忘了编译"那种坑。
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 一台 ubuntu runner 用 Go 工具链交叉编译全部五个目标 —— 比开
+    # macos/windows runner 更快 + 更便宜（Go 交叉编译不需要本机的
+    # libc / SDK，CGO 关了之后纯静态）。
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64, ext: ''     }
+          - { goos: linux,   goarch: arm64, ext: ''     }
+          - { goos: darwin,  goarch: amd64, ext: ''     }
+          - { goos: darwin,  goarch: arm64, ext: ''     }
+          - { goos: windows, goarch: amd64, ext: '.exe' }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Show toolchain
+        run: |
+          go version
+          uname -a
+
+      # 关 CGO + 全静态。-trimpath 去掉构建路径，便于二进制可复现
+      # 验证。-s -w 剥掉调试符号，减小约 25% 体积。
+      - name: Build
+        env:
+          GOOS:        ${{ matrix.goos }}
+          GOARCH:      ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          out="middleware-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}"
+          go build -trimpath -ldflags="-s -w" -o "$out" ./cmd/server
+          ls -la "$out"
+          echo "BIN_NAME=$out" >> "$GITHUB_ENV"
+
+      - name: Compute SHA256
+        run: |
+          sha256sum "$BIN_NAME" | tee "$BIN_NAME.sha256"
+
+      - name: Upload artefact (always)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BIN_NAME }}
+          path: |
+            ${{ env.BIN_NAME }}
+            ${{ env.BIN_NAME }}.sha256
+          retention-days: 30
+
+      # 只在 tag push 时把二进制附到 Release。手动 workflow_dispatch
+      # 触发不创建 Release（artifact 留在 Actions 页面就够 dev 用了）。
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.BIN_NAME }}
+            ${{ env.BIN_NAME }}.sha256
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+
+  # 汇总所有 binary 的 SHA256 成一个文件 + 也附到 Release，方便
+  # 部署侧用一条 `sha256sum -c SHA256SUMS` 校验。
+  checksums:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefacts
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd artefacts
+          ls -la
+          # 每个 binary 的单独 .sha256 文件合并成一份。
+          cat *.sha256 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attach SHA256SUMS
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artefacts/SHA256SUMS
+          draft: false
+          prerelease: false
