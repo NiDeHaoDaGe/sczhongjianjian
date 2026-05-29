@@ -41,6 +41,13 @@ type Config struct {
 	// what users see without rebuilding the desktop app.
 	LatencyDiscount float64 // multiplier applied to displayed latency
 	LatencyFloorMs  int     // minimum number to show (avoids "1ms" looks-fake)
+
+	// Agent OEM identification token. When non-empty, every forwarded
+	// request gets an X-Agent-Token: <token> header so the upstream
+	// AgentOEM plugin (cedar2025/Xboard) can resolve this middleware
+	// instance back to a specific reseller. One instance = one brand.
+	// Leave empty to forward without identifying.
+	AgentToken string
 }
 
 // Load reads configuration from environment variables. If envFile is
@@ -89,6 +96,8 @@ func Load(envFile ...string) (*Config, error) {
 
 		LatencyDiscount: getEnvFloat("LATENCY_DISCOUNT", 1.0),
 		LatencyFloorMs:  getEnvInt("LATENCY_FLOOR_MS", 0),
+
+		AgentToken: strings.TrimSpace(os.Getenv("AGENT_TOKEN")),
 	}
 
 	if cfg.SecPassword == "" {

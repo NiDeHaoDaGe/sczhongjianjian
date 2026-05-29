@@ -43,8 +43,13 @@ var stripOutbound = []string{
 }
 
 // Handler returns a gin handler that proxies the current request to a
-// backend selected by the balancer.
-func Handler(bal *Balancer, timeout time.Duration) gin.HandlerFunc {
+// backend selected by the balancer. If agentToken is non-empty, it is
+// injected as an X-Agent-Token header on every upstream request so the
+// AgentOEM plugin on the Xboard panel can attribute traffic to this
+// reseller. The injection overwrites any same-name header from the
+// client so an end-user cannot impersonate another reseller by sending
+// their own X-Agent-Token.
+func Handler(bal *Balancer, timeout time.Duration, agentToken string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		bk := bal.Pick()
 		if bk == nil {
@@ -65,6 +70,14 @@ func Handler(bal *Balancer, timeout time.Duration) gin.HandlerFunc {
 			}
 			for _, h := range hopHeaders {
 				req.Header.Del(h)
+			}
+			// Always drop any client-supplied X-Agent-Token. If we're an
+			// OEM-branded middleware we set it ourselves below; if not,
+			// the upstream should never see one (otherwise the client
+			// could impersonate a reseller).
+			req.Header.Del("X-Agent-Token")
+			if agentToken != "" {
+				req.Header.Set("X-Agent-Token", agentToken)
 			}
 			// Forward client IP via X-Forwarded-For chain.
 			if prior := req.Header.Get("X-Forwarded-For"); prior != "" {

@@ -125,7 +125,7 @@ func main() {
 	// requests fingerprint-match every other API call). Only fills it
 	// in if the client didn't already pass a flag — power users can
 	// still override with flag=clash etc.
-	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout)
+	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout, cfg.AgentToken)
 	dispatch := func(c *gin.Context) {
 		switch c.Request.URL.Path {
 		case "/api/v1/scloud/display":
@@ -188,6 +188,12 @@ func main() {
 		}
 		if cfg.EnablePathMap {
 			log.Printf("path obfuscation: enabled (clients may send sha1(path#password) instead of /api/v1/...)")
+		}
+		if cfg.AgentToken != "" {
+			// Don't log the token itself (leaks it to journald / docker logs).
+			log.Printf("AgentOEM identification: enabled (X-Agent-Token will be injected on every upstream request; %d chars)", len(cfg.AgentToken))
+		} else {
+			log.Printf("AgentOEM identification: disabled (no AGENT_TOKEN set)")
 		}
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
@@ -290,6 +296,13 @@ LOG_LEVEL=info
 # Or via URL query ?token=%[3]s   (bookmark-friendly)
 # Leave blank to fully disable /admin/*.
 ADMIN_TOKEN=%[3]s
+
+# AgentOEM identification — required only if this middleware fronts a
+# reseller-branded build. The Xboard AgentOEM plugin reads this header
+# to attribute orders / filter payment methods per reseller.
+# Get the value from the Xboard admin panel after creating an agent.
+# Leave blank for a non-OEM (vanilla) deployment.
+AGENT_TOKEN=
 `, time.Now().Format("2006-01-02 15:04:05"), password, adminToken)
 
 	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
