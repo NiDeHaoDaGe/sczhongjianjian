@@ -42,7 +42,10 @@ func Encrypt(c *crypto.Cipher, pm *pathmap.Map, requireEncrypted bool) gin.Handl
 		encryptResp := isTruthy(ctx.GetHeader(HeaderEncryptResponse))
 
 		if saltHeader == "" {
-			if requireEncrypted {
+			// /api/v1/support 是 app 内 webview (浏览器) 直接加载的, 没法做
+			// x-salt 加密, 所以即使 EncryptedRequestOnly 也放行明文 —— 否则
+			// 加密品牌 (cu.k 等) 的在线客服页打不开。
+			if requireEncrypted && ctx.Request.URL.Path != "/api/v1/support" {
 				RespondNotFound(ctx)
 				return
 			}

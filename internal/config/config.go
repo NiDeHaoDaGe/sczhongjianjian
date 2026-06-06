@@ -48,6 +48,13 @@ type Config struct {
 	// instance back to a specific reseller. One instance = one brand.
 	// Leave empty to forward without identifying.
 	AgentToken string
+
+	// Crisp website id for the brand this instance fronts. Used by the
+	// /api/v1/support page to embed the Crisp chatbox SDK and pre-fill
+	// the user's identity (email / 流量 / 套餐) server-side, so the
+	// support agent sees who they're talking to. One instance = one brand.
+	// Leave empty to disable the /api/v1/support page.
+	CrispWebsiteID string
 }
 
 // Load reads configuration from environment variables. If envFile is
@@ -98,6 +105,8 @@ func Load(envFile ...string) (*Config, error) {
 		LatencyFloorMs:  getEnvInt("LATENCY_FLOOR_MS", 0),
 
 		AgentToken: strings.TrimSpace(os.Getenv("AGENT_TOKEN")),
+
+		CrispWebsiteID: strings.TrimSpace(os.Getenv("CRISP_WEBSITE_ID")),
 	}
 
 	if cfg.SecPassword == "" {

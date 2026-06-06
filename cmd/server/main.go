@@ -126,8 +126,14 @@ func main() {
 	// in if the client didn't already pass a flag — power users can
 	// still override with flag=clash etc.
 	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout, cfg.AgentToken)
+	supportHandler := handler.Support(cfg, bal)
 	dispatch := func(c *gin.Context) {
 		switch c.Request.URL.Path {
+		case "/api/v1/support":
+			// 在线客服页 (Crisp): 服务端拿 token 查用户信息, 渲染带身份的
+			// Crisp HTML。从中间件真实 https origin 供出去, SDK 才肯初始化。
+			supportHandler(c)
+			return
 		case "/api/v1/scloud/display":
 			c.JSON(http.StatusOK, gin.H{
 				"status":  "success",
@@ -303,6 +309,11 @@ ADMIN_TOKEN=%[3]s
 # Get the value from the Xboard admin panel after creating an agent.
 # Leave blank for a non-OEM (vanilla) deployment.
 AGENT_TOKEN=
+
+# Crisp website id for this brand (Crisp dashboard → Settings → Setup).
+# Powers /api/v1/support?token= (in-app live chat with the user's
+# email / 流量 / 套餐 pre-filled for the agent). Leave blank to disable.
+CRISP_WEBSITE_ID=
 `, time.Now().Format("2006-01-02 15:04:05"), password, adminToken)
 
 	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
