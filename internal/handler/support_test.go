@@ -73,12 +73,13 @@ func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
 		t.Errorf("last_login_at = %v, want 1780741391", info.LastLoginAt)
 	}
 
-	html := renderCrispHTML(cfg.CrispWebsiteID, info)
+	html := renderCrispHTML(cfg.CrispWebsiteID, "CucuCloud", info)
 	for _, want := range []string{
 		"8899174@qq.com", `"WID"`,
 		`"set","session:data"`, `"do","chat:open"`,
 		// session:data keys must be ASCII slugs (Crisp drops non-ASCII keys);
 		// Chinese stays in the values.
+		`["site","CucuCloud"]`,
 		`["plan","顶级套餐"]`, `["traffic",`, `["status","已激活"]`,
 		`["balance","¥12.34"]`, `["last_login",`, `["updated",`,
 	} {
@@ -102,10 +103,17 @@ func TestFetchUserInfoAnonymousOnFailure(t *testing.T) {
 	if info := fetchUserInfo(cfg, bal, "TOK"); info != nil {
 		t.Fatalf("expected nil on auth failure, got %+v", info)
 	}
-	// Anonymous render still loads Crisp + auto-opens, just no identity push.
-	html := renderCrispHTML("WID", nil)
-	if strings.Contains(html, "session:data") {
-		t.Error("anonymous HTML should not push session:data")
+	// Anonymous render: no user identity, but still pushes site + updated so
+	// the agent knows which site, and auto-opens the chat.
+	html := renderCrispHTML("WID", "CucuCloud", nil)
+	if !strings.Contains(html, `["site","CucuCloud"]`) {
+		t.Error("anonymous HTML should still push the site name")
+	}
+	if !strings.Contains(html, `["updated",`) {
+		t.Error("anonymous HTML should push updated time")
+	}
+	if strings.Contains(html, "user:email") || strings.Contains(html, `["plan"`) {
+		t.Error("anonymous HTML should not push user identity")
 	}
 	if !strings.Contains(html, `"do","chat:open"`) {
 		t.Error("anonymous HTML should still auto-open chat")

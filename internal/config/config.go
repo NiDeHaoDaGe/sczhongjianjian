@@ -55,6 +55,11 @@ type Config struct {
 	// support agent sees who they're talking to. One instance = one brand.
 	// Leave empty to disable the /api/v1/support page.
 	CrispWebsiteID string
+
+	// Site / brand name shown to the Crisp agent (session:data "site"), so
+	// one Crisp inbox handling several brands can tell which site the user
+	// is from. = station.json `brand` (e.g. "CucuCloud"). Optional.
+	SiteName string
 }
 
 // Load reads configuration from environment variables. If envFile is
@@ -107,6 +112,7 @@ func Load(envFile ...string) (*Config, error) {
 		AgentToken: strings.TrimSpace(os.Getenv("AGENT_TOKEN")),
 
 		CrispWebsiteID: strings.TrimSpace(os.Getenv("CRISP_WEBSITE_ID")),
+		SiteName:       strings.TrimSpace(os.Getenv("SITE_NAME")),
 	}
 
 	if cfg.SecPassword == "" {

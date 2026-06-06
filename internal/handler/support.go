@@ -40,7 +40,7 @@ func Support(cfg *config.Config, bal *proxy.Balancer) gin.HandlerFunc {
 		}
 		// token 拿不到 / 拉用户信息失败 → 渲染匿名会话 (仍能聊, 客服得问邮箱)。
 		info := fetchUserInfo(cfg, bal, strings.TrimSpace(c.Query("token")))
-		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(renderCrispHTML(wid, info)))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(renderCrispHTML(wid, cfg.SiteName, info)))
 	}
 }
 
@@ -142,7 +142,7 @@ func getJSON(cfg *config.Config, bal *proxy.Balancer, path, token string) []byte
 	return nil
 }
 
-func renderCrispHTML(websiteID string, info *userInfo) string {
+func renderCrispHTML(websiteID, siteName string, info *userInfo) string {
 	var pre strings.Builder
 	pre.WriteString("window.$crisp=[];window.CRISP_WEBSITE_ID=")
 	pre.WriteString(jsStr(websiteID))
@@ -154,12 +154,16 @@ func renderCrispHTML(websiteID string, info *userInfo) string {
 		}
 		pre.WriteString(`$crisp.push(["set","user:email",[` + jsStr(info.Email) + `]]);`)
 		pre.WriteString(`$crisp.push(["set","user:nickname",[` + jsStr(nick) + `]]);`)
-		pre.WriteString(`$crisp.push(["set","session:data",[[` + sessionPairs(info) + `]]]);`)
 		seg := "unpaid"
 		if info.Active {
 			seg = "paid"
 		}
 		pre.WriteString(`$crisp.push(["set","session:segments",[[` + jsStr(seg) + `]]]);`)
+	}
+	// session:data = 站点名 + (登录用户的) 套餐/流量/... + 页面更新时间。即使匿名
+	// 也推 (至少 site + updated), 让客服知道是哪个站点的人。
+	if pairs := sessionPairs(siteName, info); pairs != "" {
+		pre.WriteString(`$crisp.push(["set","session:data",[[` + pairs + `]]]);`)
 	}
 	// **自动展开聊天窗口** —— 否则 Crisp 默认只在右下角挂浮动气泡。窄视口
 	// (手机 / 窄窗口) 下 Crisp 自动全屏; 宽桌面下是右下角面板 (l.js 固有形态)。
@@ -168,28 +172,33 @@ func renderCrispHTML(websiteID string, info *userInfo) string {
 }
 
 // sessionPairs builds the session:data key-value list shown to the agent.
-// **KEY 必须用 ASCII slug** (plan / traffic / expire / status) —— Crisp 后台对
-// 非 ASCII 的 data key 会静默丢弃 (实测: 中文 key "套餐"/"流量" 推上去客服后台只
-// 显示邮箱、其它都没有; 文档示例 key 也都是 user-id 这种 slug)。值保留中文, 客服
-// 看得懂 (plan: 顶级套餐 / traffic: 剩 X / 共 Y)。(余额 getSubscribe 没有, 暂不显示。)
-func sessionPairs(info *userInfo) string {
+// **KEY 必须用 ASCII slug** (site / plan / traffic / ...) —— Crisp 后台对非
+// ASCII 的 data key 会静默丢弃 (实测: 中文 key "套餐"/"流量" 推上去客服后台只显示
+// 邮箱、其它都没有; 文档示例 key 也都是 user-id 这种 slug)。值保留中文, 客服看得懂。
+// site 总是推 (即使匿名), 用户字段仅登录时有; updated 总是推。
+func sessionPairs(siteName string, info *userInfo) string {
 	var pairs [][2]string
-	if info.PlanName != "" {
-		pairs = append(pairs, [2]string{"plan", info.PlanName})
+	if siteName != "" {
+		pairs = append(pairs, [2]string{"site", siteName})
 	}
-	pairs = append(pairs, [2]string{
-		"traffic",
-		fmt.Sprintf("剩 %s / 共 %s", fmtBytes(info.TransferEnable-info.Used), fmtBytes(info.TransferEnable)),
-	})
-	pairs = append(pairs, [2]string{"expire", fmtExpiry(info.ExpiredAt)})
-	if info.Active {
-		pairs = append(pairs, [2]string{"status", "已激活"})
-	} else {
-		pairs = append(pairs, [2]string{"status", "未订阅 / 已过期"})
-	}
-	pairs = append(pairs, [2]string{"balance", fmt.Sprintf("¥%.2f", float64(info.Balance)/100)})
-	if info.LastLoginAt != nil {
-		pairs = append(pairs, [2]string{"last_login", fmtTime(*info.LastLoginAt)})
+	if info != nil {
+		if info.PlanName != "" {
+			pairs = append(pairs, [2]string{"plan", info.PlanName})
+		}
+		pairs = append(pairs, [2]string{
+			"traffic",
+			fmt.Sprintf("剩 %s / 共 %s", fmtBytes(info.TransferEnable-info.Used), fmtBytes(info.TransferEnable)),
+		})
+		pairs = append(pairs, [2]string{"expire", fmtExpiry(info.ExpiredAt)})
+		if info.Active {
+			pairs = append(pairs, [2]string{"status", "已激活"})
+		} else {
+			pairs = append(pairs, [2]string{"status", "未订阅 / 已过期"})
+		}
+		pairs = append(pairs, [2]string{"balance", fmt.Sprintf("¥%.2f", float64(info.Balance)/100)})
+		if info.LastLoginAt != nil {
+			pairs = append(pairs, [2]string{"last_login", fmtTime(*info.LastLoginAt)})
+		}
 	}
 	// 页面更新时间 = 本次渲染时刻 (客服可知数据新鲜度)。
 	pairs = append(pairs, [2]string{"updated", fmtTime(time.Now().Unix())})

@@ -314,6 +314,10 @@ AGENT_TOKEN=
 # Powers /api/v1/support?token= (in-app live chat with the user's
 # email / 流量 / 套餐 pre-filled for the agent). Leave blank to disable.
 CRISP_WEBSITE_ID=
+
+# Site / brand name shown to the Crisp agent (= station.json brand, e.g.
+# CucuCloud). Lets one Crisp inbox tell which site a user is from. Optional.
+SITE_NAME=
 `, time.Now().Format("2006-01-02 15:04:05"), password, adminToken)
 
 	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
