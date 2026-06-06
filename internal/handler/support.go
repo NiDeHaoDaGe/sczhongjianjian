@@ -140,6 +140,11 @@ func renderCrispHTML(websiteID string, info *userInfo) string {
 		}
 		pre.WriteString(`$crisp.push(["set","session:segments",[[` + jsStr(seg) + `]]]);`)
 	}
+	// **自动展开聊天窗口** —— 否则 Crisp 默认只在右下角挂一个浮动气泡, 用户还得
+	// 点一下才打开。这个页面就是专门的"在线客服"页, 直接展开聊天。窄视口
+	// (手机 / 窄窗口) 下 Crisp 会自动全屏; 宽桌面下是右下角面板 (Crisp l.js 的
+	// 固有形态, 要桌面也铺满得改用 iframe embed —— 见 design 注释的取舍)。
+	pre.WriteString(`$crisp.push(["do","chat:open"]);`)
 	return crispHTMLHead + pre.String() + crispHTMLTail
 }
 
