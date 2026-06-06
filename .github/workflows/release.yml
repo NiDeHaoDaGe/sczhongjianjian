@@ -72,14 +72,22 @@ jobs:
         run: |
           sha256sum "$BIN_NAME" | tee "$BIN_NAME.sha256"
 
+      # **continue-on-error**: Actions Artifact 存储是账号级配额, 满了会让
+      # 这步 "Failed to CreateArtifact: storage quota has been hit" 直接 fail
+      # 掉整个 job → 连带 "Attach to release" 都跑不到。但 Release 资产走的是
+      # **另一套存储**(不占 artifact 配额), 所以即使 artifact 传不上去, tag
+      # 发布仍应继续。dev 快照拿不到 artifact 时, 自己 go build 或拉 dist/。
+      # **retention 30→2 天**: artifact 是 dev 临时快照, 短保留大幅降低账号配额
+      # 占用 (tag 正式版在 Release 里, 不靠这个)。
       - name: Upload artefact (always)
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.BIN_NAME }}
           path: |
             ${{ env.BIN_NAME }}
             ${{ env.BIN_NAME }}.sha256
-          retention-days: 30
+          retention-days: 2
 
       # 只在 tag push 时把二进制附到 Release。手动 workflow_dispatch
       # 触发不创建 Release（artifact 留在 Actions 页面就够 dev 用了）。
@@ -111,7 +119,15 @@ jobs:
           set -euo pipefail
           cd artefacts
           ls -la
-          # 每个 binary 的单独 .sha256 文件合并成一份。
+          # 每个 binary 的单独 .sha256 文件合并成一份。artifact 配额满时
+          # upload 被跳过 → 这里可能一个 .sha256 都没有, 用 nullglob 容错,
+          # 没有就跳过 (各 binary 已带自己的 .sha256 附在 Release 上)。
+          shopt -s nullglob
+          files=(*.sha256)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "no .sha256 artefacts (artifact 配额可能已满) — 跳过合并 SHA256SUMS"
+            exit 0
+          fi
           cat *.sha256 > SHA256SUMS
           cat SHA256SUMS
 
