@@ -1,0 +1,97 @@
+package handler
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"xboard-middleware/internal/config"
+	"xboard-middleware/internal/proxy"
+)
+
+// Real getSubscribe shape captured from a live CucuCloud backend (token
+// redacted). The mock REQUIRES Bearer (raw → 403) to exercise the
+// raw→Bearer retry in getJSON.
+const realGetSubscribe = `{"status":"success","message":"操作成功","data":{"plan_id":3,"token":"x","expired_at":1797738032,"u":8541538645,"d":93084885406,"transfer_enable":10736344498176,"email":"8899174@qq.com","uuid":"u","device_limit":5,"plan":{"id":3,"name":"顶级套餐"},"subscribe_url":"https://cu.d.example/x"}}`
+
+func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
+	rawTries := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/user/getSubscribe" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer TOK" {
+			rawTries++
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"status":"fail","message":"未登录或登陆已过期","data":null,"error":null}`))
+			return
+		}
+		_, _ = w.Write([]byte(realGetSubscribe))
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{
+		BackendURLs:    []config.Backend{{URL: srv.URL, Weight: 1}},
+		CrispWebsiteID: "WID",
+	}
+	bal, err := proxy.NewBalancer(cfg)
+	if err != nil {
+		t.Fatalf("balancer: %v", err)
+	}
+
+	info := fetchUserInfo(cfg, bal, "TOK")
+	if info == nil {
+		t.Fatal("fetchUserInfo returned nil — raw→Bearer retry failed")
+	}
+	if rawTries == 0 {
+		t.Error("expected a raw-token attempt before the Bearer retry")
+	}
+	if info.Email != "8899174@qq.com" {
+		t.Errorf("email = %q", info.Email)
+	}
+	if info.PlanName != "顶级套餐" {
+		t.Errorf("plan = %q", info.PlanName)
+	}
+	if want := int64(8541538645 + 93084885406); info.Used != want {
+		t.Errorf("used = %d, want %d", info.Used, want)
+	}
+	if info.TransferEnable != 10736344498176 {
+		t.Errorf("transfer_enable = %d", info.TransferEnable)
+	}
+	if !info.Active {
+		t.Error("expected Active (expired_at in the future)")
+	}
+
+	html := renderCrispHTML(cfg.CrispWebsiteID, info)
+	for _, want := range []string{
+		"8899174@qq.com", "顶级套餐", `"WID"`,
+		`"set","session:data"`, `"do","chat:open"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered HTML missing %q", want)
+		}
+	}
+}
+
+func TestFetchUserInfoAnonymousOnFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"status":"fail","data":null}`))
+	}))
+	defer srv.Close()
+	cfg := &config.Config{BackendURLs: []config.Backend{{URL: srv.URL, Weight: 1}}}
+	bal, _ := proxy.NewBalancer(cfg)
+	if info := fetchUserInfo(cfg, bal, "TOK"); info != nil {
+		t.Fatalf("expected nil on auth failure, got %+v", info)
+	}
+	// Anonymous render still loads Crisp + auto-opens, just no identity push.
+	html := renderCrispHTML("WID", nil)
+	if strings.Contains(html, "session:data") {
+		t.Error("anonymous HTML should not push session:data")
+	}
+	if !strings.Contains(html, `"do","chat:open"`) {
+		t.Error("anonymous HTML should still auto-open chat")
+	}
+}
