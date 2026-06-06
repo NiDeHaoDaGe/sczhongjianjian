@@ -18,17 +18,20 @@ const realGetSubscribe = `{"status":"success","message":"操作成功","data":{"
 func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
 	rawTries := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/user/getSubscribe" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
 		if r.Header.Get("Authorization") != "Bearer TOK" {
 			rawTries++
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"status":"fail","message":"未登录或登陆已过期","data":null,"error":null}`))
 			return
 		}
-		_, _ = w.Write([]byte(realGetSubscribe))
+		switch r.URL.Path {
+		case "/api/v1/user/getSubscribe":
+			_, _ = w.Write([]byte(realGetSubscribe))
+		case "/api/v1/user/info":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"email":"8899174@qq.com","balance":1234,"last_login_at":1780741391}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 
@@ -63,6 +66,12 @@ func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
 	if !info.Active {
 		t.Error("expected Active (expired_at in the future)")
 	}
+	if info.Balance != 1234 {
+		t.Errorf("balance = %d, want 1234 (from user/info)", info.Balance)
+	}
+	if info.LastLoginAt == nil || *info.LastLoginAt != 1780741391 {
+		t.Errorf("last_login_at = %v, want 1780741391", info.LastLoginAt)
+	}
 
 	html := renderCrispHTML(cfg.CrispWebsiteID, info)
 	for _, want := range []string{
@@ -71,6 +80,7 @@ func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
 		// session:data keys must be ASCII slugs (Crisp drops non-ASCII keys);
 		// Chinese stays in the values.
 		`["plan","顶级套餐"]`, `["traffic",`, `["status","已激活"]`,
+		`["balance","¥12.34"]`, `["last_login",`, `["updated",`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("rendered HTML missing %q", want)

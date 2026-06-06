@@ -51,6 +51,8 @@ type userInfo struct {
 	ExpiredAt      *int64
 	PlanName       string
 	Active         bool
+	Balance        int64  // 余额, 单位分 (来自 user/info)
+	LastLoginAt    *int64 // 上次登录时间 (来自 user/info)
 }
 
 // fetchUserInfo 拿用户身份摘要给 Crisp。**用 /api/v1/user/getSubscribe** ——
@@ -89,6 +91,20 @@ func fetchUserInfo(cfg *config.Config, bal *proxy.Balancer, token string) *userI
 	}
 	if parsed.Data.Plan != nil {
 		info.PlanName = parsed.Data.Plan.Name
+	}
+	// 再查 user/info 补 余额 + 上次登录时间 (getSubscribe 里没有这俩)。best-effort,
+	// 查不到就这两项不显示, 不影响 getSubscribe 那部分。
+	if ib := getJSON(cfg, bal, "/api/v1/user/info", token); ib != nil {
+		var p2 struct {
+			Data struct {
+				Balance     int64  `json:"balance"`
+				LastLoginAt *int64 `json:"last_login_at"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(ib, &p2) == nil {
+			info.Balance = p2.Data.Balance
+			info.LastLoginAt = p2.Data.LastLoginAt
+		}
 	}
 	return info
 }
@@ -171,6 +187,12 @@ func sessionPairs(info *userInfo) string {
 	} else {
 		pairs = append(pairs, [2]string{"status", "未订阅 / 已过期"})
 	}
+	pairs = append(pairs, [2]string{"balance", fmt.Sprintf("¥%.2f", float64(info.Balance)/100)})
+	if info.LastLoginAt != nil {
+		pairs = append(pairs, [2]string{"last_login", fmtTime(*info.LastLoginAt)})
+	}
+	// 页面更新时间 = 本次渲染时刻 (客服可知数据新鲜度)。
+	pairs = append(pairs, [2]string{"updated", fmtTime(time.Now().Unix())})
 	parts := make([]string, 0, len(pairs))
 	for _, p := range pairs {
 		parts = append(parts, "["+jsStr(p[0])+","+jsStr(p[1])+"]")
@@ -202,12 +224,19 @@ func fmtBytes(n int64) string {
 	return fmt.Sprintf("%.2f %s", v, units[u])
 }
 
+// 时间统一按北京时间 (UTC+8) 显示 —— 这些品牌用户都在国内, 不依赖中间件服务器
+// 时区 (服务器可能是 UTC), FixedZone 不需要系统 tzdata。
+var cst = time.FixedZone("CST", 8*3600)
+
+func fmtTime(epoch int64) string {
+	return time.Unix(epoch, 0).In(cst).Format("2006-01-02 15:04")
+}
+
 func fmtExpiry(epoch *int64) string {
 	if epoch == nil {
 		return "永久"
 	}
-	t := time.Unix(*epoch, 0).Local()
-	return t.Format("2006-01-02 15:04")
+	return fmtTime(*epoch)
 }
 
 const crispHTMLHead = `<!DOCTYPE html>
