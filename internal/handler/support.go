@@ -151,22 +151,25 @@ func renderCrispHTML(websiteID string, info *userInfo) string {
 	return crispHTMLHead + pre.String() + crispHTMLTail
 }
 
-// sessionPairs builds the `["键","值"],["键","值"]` list shown in the Crisp
-// sidebar. (钱包余额在 getSubscribe 里没有 → 暂不显示; 要的话再单独查 user/info。)
+// sessionPairs builds the session:data key-value list shown to the agent.
+// **KEY 必须用 ASCII slug** (plan / traffic / expire / status) —— Crisp 后台对
+// 非 ASCII 的 data key 会静默丢弃 (实测: 中文 key "套餐"/"流量" 推上去客服后台只
+// 显示邮箱、其它都没有; 文档示例 key 也都是 user-id 这种 slug)。值保留中文, 客服
+// 看得懂 (plan: 顶级套餐 / traffic: 剩 X / 共 Y)。(余额 getSubscribe 没有, 暂不显示。)
 func sessionPairs(info *userInfo) string {
 	var pairs [][2]string
 	if info.PlanName != "" {
-		pairs = append(pairs, [2]string{"套餐", info.PlanName})
+		pairs = append(pairs, [2]string{"plan", info.PlanName})
 	}
 	pairs = append(pairs, [2]string{
-		"流量",
+		"traffic",
 		fmt.Sprintf("剩 %s / 共 %s", fmtBytes(info.TransferEnable-info.Used), fmtBytes(info.TransferEnable)),
 	})
-	pairs = append(pairs, [2]string{"到期时间", fmtExpiry(info.ExpiredAt)})
+	pairs = append(pairs, [2]string{"expire", fmtExpiry(info.ExpiredAt)})
 	if info.Active {
-		pairs = append(pairs, [2]string{"套餐状态", "已激活"})
+		pairs = append(pairs, [2]string{"status", "已激活"})
 	} else {
-		pairs = append(pairs, [2]string{"套餐状态", "未订阅 / 已过期"})
+		pairs = append(pairs, [2]string{"status", "未订阅 / 已过期"})
 	}
 	parts := make([]string, 0, len(pairs))
 	for _, p := range pairs {

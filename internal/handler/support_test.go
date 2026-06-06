@@ -66,12 +66,18 @@ func TestFetchUserInfoBearerRetryAndRender(t *testing.T) {
 
 	html := renderCrispHTML(cfg.CrispWebsiteID, info)
 	for _, want := range []string{
-		"8899174@qq.com", "顶级套餐", `"WID"`,
+		"8899174@qq.com", `"WID"`,
 		`"set","session:data"`, `"do","chat:open"`,
+		// session:data keys must be ASCII slugs (Crisp drops non-ASCII keys);
+		// Chinese stays in the values.
+		`["plan","顶级套餐"]`, `["traffic",`, `["status","已激活"]`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("rendered HTML missing %q", want)
 		}
+	}
+	if strings.Contains(html, `["套餐"`) {
+		t.Error("session:data key should be ASCII 'plan', not Chinese '套餐'")
 	}
 }
 
