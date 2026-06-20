@@ -41,6 +41,7 @@ var XboardPaths = []string{
 	"/api/v1/user/getStat",
 	"/api/v1/user/getActiveSession",
 	"/api/v1/user/removeActiveSession",
+	"/api/v1/user/account/delete",
 
 	"/api/v1/user/order/save",
 	"/api/v1/user/order/checkout",
