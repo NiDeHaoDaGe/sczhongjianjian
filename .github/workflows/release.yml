@@ -24,7 +24,25 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
   build:
+    needs: test
     # 一台 ubuntu runner 用 Go 工具链交叉编译全部五个目标 —— 比开
     # macos/windows runner 更快 + 更便宜（Go 交叉编译不需要本机的
     # libc / SDK，CGO 关了之后纯静态）。
