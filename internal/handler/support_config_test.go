@@ -24,8 +24,9 @@ const (
 
 func TestSupportConfigEnabledUsesClosedEncryptedSchema(t *testing.T) {
 	cfg := &config.Config{
-		CrispProviderID: "provider_stable-1",
-		CrispWebsiteID:  "00000000-0000-4000-8000-00000000000A",
+		CrispProviderID:        "provider_stable-1",
+		CrispWebsiteID:         "00000000-0000-4000-8000-00000000000A",
+		CrispIOSSupportEnabled: true,
 	}
 	router, cph := newSupportConfigTestRouter(t, cfg, false)
 	recorder, iv := performSupportConfigRequest(t, router, cph, http.MethodGet, "", nil, nil, true)
@@ -60,32 +61,49 @@ func TestSupportConfigEnabledUsesClosedEncryptedSchema(t *testing.T) {
 	}
 }
 
-func TestSupportConfigDisabledOmitsWebsiteID(t *testing.T) {
-	cfg := &config.Config{CrispProviderID: "provider.disabled"}
-	router, cph := newSupportConfigTestRouter(t, cfg, false)
-	recorder, iv := performSupportConfigRequest(t, router, cph, http.MethodGet, "", nil, nil, true)
+func TestSupportConfigDefaultsDisabledAndIgnoresLegacyWebsiteID(t *testing.T) {
+	tests := []struct {
+		name      string
+		websiteID string
+	}{
+		{name: "empty website id"},
+		{name: "valid legacy website id", websiteID: "00000000-0000-4000-8000-00000000000A"},
+		{name: "invalid legacy website id", websiteID: "not-a-uuid"},
+	}
 
-	body := decryptSupportConfigResponse(t, cph, iv, recorder.Body.String())
-	var decoded map[string]map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	data := decoded["data"]
-	if recorder.Code != http.StatusOK || data["enabled"] != false {
-		t.Fatalf("unexpected disabled response (status=%d): %s", recorder.Code, body)
-	}
-	if len(data) != 3 {
-		t.Fatalf("disabled schema has unknown/conflicting fields: %s", body)
-	}
-	if _, exists := data["website_id"]; exists {
-		t.Fatalf("disabled response must omit website_id: %s", body)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				CrispProviderID: "provider.disabled",
+				CrispWebsiteID:  tc.websiteID,
+			}
+			router, cph := newSupportConfigTestRouter(t, cfg, false)
+			recorder, iv := performSupportConfigRequest(t, router, cph, http.MethodGet, "", nil, nil, true)
+
+			body := decryptSupportConfigResponse(t, cph, iv, recorder.Body.String())
+			var decoded map[string]map[string]any
+			if err := json.Unmarshal(body, &decoded); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			data := decoded["data"]
+			if recorder.Code != http.StatusOK || data["enabled"] != false {
+				t.Fatalf("unexpected disabled response (status=%d): %s", recorder.Code, body)
+			}
+			if len(data) != 3 {
+				t.Fatalf("disabled schema has unknown/conflicting fields: %s", body)
+			}
+			if _, exists := data["website_id"]; exists {
+				t.Fatalf("disabled response must omit website_id: %s", body)
+			}
+		})
 	}
 }
 
 func TestSupportConfigRejectsIdentityAndNonAnonymousInputs(t *testing.T) {
 	cfg := &config.Config{
-		CrispProviderID: "provider-1",
-		CrispWebsiteID:  "00000000-0000-4000-8000-000000000000",
+		CrispProviderID:        "provider-1",
+		CrispWebsiteID:         "00000000-0000-4000-8000-000000000000",
+		CrispIOSSupportEnabled: true,
 	}
 
 	tests := []struct {
@@ -122,9 +140,10 @@ func TestSupportConfigFailsClosedWithoutValidConfiguration(t *testing.T) {
 		name string
 		cfg  *config.Config
 	}{
-		{name: "missing provider id", cfg: &config.Config{CrispWebsiteID: "00000000-0000-4000-8000-000000000000"}},
+		{name: "missing provider id", cfg: &config.Config{CrispWebsiteID: "00000000-0000-4000-8000-000000000000", CrispIOSSupportEnabled: true}},
 		{name: "display name provider id", cfg: &config.Config{CrispProviderID: "品牌 A"}},
-		{name: "invalid website id", cfg: &config.Config{CrispProviderID: "provider-1", CrispWebsiteID: "not-a-uuid"}},
+		{name: "enabled without website id", cfg: &config.Config{CrispProviderID: "provider-1", CrispIOSSupportEnabled: true}},
+		{name: "enabled with invalid website id", cfg: &config.Config{CrispProviderID: "provider-1", CrispWebsiteID: "not-a-uuid", CrispIOSSupportEnabled: true}},
 	}
 
 	for _, tc := range tests {

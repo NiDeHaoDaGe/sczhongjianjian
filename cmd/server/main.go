@@ -321,9 +321,13 @@ ADMIN_TOKEN=%[3]s
 AGENT_TOKEN=
 
 # Crisp website id for this brand (Crisp dashboard → Settings → Setup).
-# Powers the legacy /api/v1/support?token= HTML page and the native iOS
-# /api/v1/guest/support/config response. Leave blank to disable Crisp.
+# Always powers the legacy /api/v1/support?token= HTML page. The native iOS
+# endpoint reads it only after CRISP_IOS_SUPPORT_ENABLED is explicitly enabled.
 CRISP_WEBSITE_ID=
+
+# Independent opt-in for native iOS Crisp support. Default false. This flag
+# never changes the legacy support page or any other platform's behaviour.
+CRISP_IOS_SUPPORT_ENABLED=false
 
 # Stable non-display id for this provider, used only by the native iOS
 # anonymous config response. Allowed: A-Z a-z 0-9 . _ - (1-64 chars).

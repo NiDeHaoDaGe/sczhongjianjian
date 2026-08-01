@@ -124,11 +124,14 @@ query parameters, or a body. A valid response has exactly one of these shapes:
 
 Configure `CRISP_PROVIDER_ID` with a stable non-display identifier matching
 `[A-Za-z0-9._-]{1,64}`. Every primary/failover endpoint for one provider must
-use the same value. `CRISP_WEBSITE_ID` is shared with the legacy support page;
-leaving it empty produces `enabled=false`. Missing/invalid provider ids or
-invalid non-empty Website IDs fail only this new endpoint closed and do not
-prevent startup, so existing iOS/macOS/Windows clients retain their current
-`/api/v1/support` behaviour.
+use the same value. Native iOS support has a separate
+`CRISP_IOS_SUPPORT_ENABLED` opt-in which defaults to `false`. While it is off,
+the endpoint returns `enabled=false` and ignores `CRISP_WEBSITE_ID`, even when
+that value already powers the legacy support page. When explicitly set to
+`true`, the endpoint shares `CRISP_WEBSITE_ID` with the legacy page and requires
+it to be a valid UUID; missing/invalid provider or Website IDs fail only this
+new endpoint closed. The opt-in never changes `/api/v1/support`, middleware
+startup, or the existing behaviour of other platform clients.
 
 The response is `Cache-Control: no-store`, contains no remote HTML, JavaScript,
 URL, copy, account identifier, Crisp Token ID, or capability flags. `enabled`

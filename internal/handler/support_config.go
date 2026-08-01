@@ -20,9 +20,10 @@ var (
 )
 
 // SupportConfig returns only the anonymous, closed-schema configuration needed
-// by the native iOS Crisp SDK. It deliberately shares CRISP_WEBSITE_ID with the
-// legacy /api/v1/support page so one middleware instance cannot drift between
-// two workspaces, but it never reads an account session or contacts Xboard.
+// by the native iOS Crisp SDK. Native support has an independent, default-off
+// opt-in. Once enabled, it shares CRISP_WEBSITE_ID with the legacy
+// /api/v1/support page so one middleware instance cannot drift between two
+// workspaces, but it never reads an account session or contacts Xboard.
 //
 // This handler is intentionally stricter than the middleware's global mode:
 // even when ENCRYPTED_REQUEST_ONLY=false for older clients, this endpoint still
@@ -46,8 +47,8 @@ func SupportConfig(cfg *config.Config) gin.HandlerFunc {
 			ProviderID:    providerID,
 		}
 
-		websiteID := strings.TrimSpace(cfg.CrispWebsiteID)
-		if websiteID != "" {
+		if cfg.CrispIOSSupportEnabled {
+			websiteID := strings.TrimSpace(cfg.CrispWebsiteID)
 			if !websiteIDPattern.MatchString(websiteID) {
 				httpmw.RespondNotFound(c)
 				return

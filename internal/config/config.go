@@ -50,12 +50,14 @@ type Config struct {
 	AgentToken string
 
 	// Crisp website id for the brand this instance fronts. The legacy
-	// /api/v1/support page uses it to render the Web Chat SDK, while the
-	// native iOS client reads the same value through the anonymous
-	// /api/v1/guest/support/config endpoint. One instance = one brand.
-	// Leave empty to disable Crisp in the anonymous config response and
-	// keep the legacy page's existing "not configured" behaviour.
+	// /api/v1/support page uses it to render the Web Chat SDK. The native
+	// iOS endpoint may read the same value only after its independent opt-in
+	// is enabled. One instance = one brand.
 	CrispWebsiteID string
+
+	// Independent opt-in for the native iOS Crisp config endpoint. It defaults
+	// off and never changes the legacy /api/v1/support page's behaviour.
+	CrispIOSSupportEnabled bool
 
 	// Stable, non-display provider identifier returned only by the anonymous
 	// Crisp config endpoint. It must not be a user id, domain, brand display
@@ -119,9 +121,10 @@ func Load(envFile ...string) (*Config, error) {
 
 		AgentToken: strings.TrimSpace(os.Getenv("AGENT_TOKEN")),
 
-		CrispWebsiteID:  strings.TrimSpace(os.Getenv("CRISP_WEBSITE_ID")),
-		CrispProviderID: strings.TrimSpace(os.Getenv("CRISP_PROVIDER_ID")),
-		SiteName:        strings.TrimSpace(os.Getenv("SITE_NAME")),
+		CrispWebsiteID:         strings.TrimSpace(os.Getenv("CRISP_WEBSITE_ID")),
+		CrispIOSSupportEnabled: getEnvBool("CRISP_IOS_SUPPORT_ENABLED", false),
+		CrispProviderID:        strings.TrimSpace(os.Getenv("CRISP_PROVIDER_ID")),
+		SiteName:               strings.TrimSpace(os.Getenv("SITE_NAME")),
 	}
 
 	if cfg.SecPassword == "" {
