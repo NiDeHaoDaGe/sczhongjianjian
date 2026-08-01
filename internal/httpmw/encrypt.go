@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -12,6 +13,21 @@ import (
 	"xboard-middleware/internal/crypto"
 	"xboard-middleware/internal/pathmap"
 )
+
+// RejectPreflightForEncryptedOnlyPath prevents the global browser CORS
+// middleware from answering OPTIONS before an encrypted-only local endpoint
+// reaches Encrypt. Other paths retain their existing CORS behaviour.
+func RejectPreflightForEncryptedOnlyPath(pm *pathmap.Map, protectedPath string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		if ctx.Request.Method == http.MethodOptions {
+			if realPath, known := pm.Resolve(ctx.Request.URL.Path); known && realPath == protectedPath {
+				RespondNotFound(ctx)
+				return
+			}
+		}
+		ctx.Next()
+	}
+}
 
 const (
 	HeaderSalt            = "x-salt"
@@ -28,11 +44,9 @@ const (
 )
 
 // Encrypt returns a middleware that:
-//   - When `x-salt` is present:
-//       * decrypts the request body (entire body is base64 ciphertext)
-//       * decrypts query parameters (each value is base64 ciphertext)
-//       * resolves the obfuscated pathname (sha1 → real path)
-//   - When `x-encrypt-response` is "1"/"true": records that the response
+//   - when `x-salt` is present, decrypts the body and query values, then
+//     resolves the obfuscated pathname (sha1 → real path)
+//   - when `x-encrypt-response` is "1"/"true", records that the response
 //     body must be encrypted with the same iv before being written.
 //
 // If `requireEncrypted` is true, plain-text requests are rejected with 403.

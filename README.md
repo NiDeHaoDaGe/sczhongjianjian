@@ -82,6 +82,9 @@ decrypt, or is admin-gated — they all look the same.
 |--------|------|------------|---------|
 | `*` | `/api/v1/*` | always (encrypted or plaintext per `ENCRYPTED_REQUEST_ONLY`) | reverse proxy to Xboard |
 | `*` | `/<sha1_hex>` | encrypted only | obfuscated alias for `/api/v1/...` |
+| `GET` | `/api/v1/guest/support/config` | encrypted only | closed-schema anonymous Crisp workspace config for native iOS |
+| `GET` | `/api/v1/support` | browser plaintext exception | legacy WebView Crisp page; behaviour retained for existing clients |
+| `*` | `/api/v1/scloud/display` | normal API chain | middleware-local client display config |
 | `GET` | `/admin/status` | requires admin token | HTML status page |
 | `GET` | `/admin/healthz` | requires admin token | JSON liveness |
 | `GET` | `/admin/pathmap` | requires admin token | obfuscated → real path table |
@@ -94,9 +97,43 @@ where adding a custom header isn't practical. Treat the URL form as a
 secret: it appears in browser history and any reverse-proxy access log.
 
 For maximum stealth, set `ENCRYPTED_REQUEST_ONLY=true` once your client is
-confirmed to encrypt — the middleware will then reject every plaintext
-request with the same generic 404, and the only paths that elicit a real
-response are obfuscated SHA-1 hashes carrying a valid `x-salt`.
+confirmed to encrypt — apart from the compatibility-only legacy
+`/api/v1/support` WebView page, the middleware will reject plaintext requests
+with the same generic 404. Native iOS support configuration never inherits
+that exception and always requires a valid `x-salt`.
+
+### Native iOS anonymous Crisp config
+
+`GET /api/v1/guest/support/config` is a middleware-local endpoint for native
+iOS clients. It does not proxy to Xboard, read an account session, initialise
+Crisp, or create a chat session. It reuses the request's existing AES-GCM
+response negotiation and is encrypted-only even when
+`ENCRYPTED_REQUEST_ONLY=false` for legacy clients.
+
+The request is rejected with the middleware's generic 404 when it is not a
+GET, was not successfully decrypted, or contains `Authorization`, Cookie,
+query parameters, or a body. A valid response has exactly one of these shapes:
+
+```json
+{"data":{"schema_version":1,"enabled":true,"provider_id":"provider-stable-id","website_id":"00000000-0000-4000-8000-000000000000"}}
+```
+
+```json
+{"data":{"schema_version":1,"enabled":false,"provider_id":"provider-stable-id"}}
+```
+
+Configure `CRISP_PROVIDER_ID` with a stable non-display identifier matching
+`[A-Za-z0-9._-]{1,64}`. Every primary/failover endpoint for one provider must
+use the same value. `CRISP_WEBSITE_ID` is shared with the legacy support page;
+leaving it empty produces `enabled=false`. Missing/invalid provider ids or
+invalid non-empty Website IDs fail only this new endpoint closed and do not
+prevent startup, so existing iOS/macOS/Windows clients retain their current
+`/api/v1/support` behaviour.
+
+The response is `Cache-Control: no-store`, contains no remote HTML, JavaScript,
+URL, copy, account identifier, Crisp Token ID, or capability flags. `enabled`
+only describes whether this provider has configured its fixed one-to-one
+support entry; it is not a general remote feature switch.
 
 ## Configuration
 

@@ -5,6 +5,11 @@ import (
 	"encoding/hex"
 )
 
+// CrispSupportConfigPath is middleware-local but participates in the same
+// obfuscated path map as Xboard routes. Keeping one constant prevents the
+// dispatcher, CORS guard, and tests from drifting to different paths.
+const CrispSupportConfigPath = "/api/v1/guest/support/config"
+
 // XboardPaths is the canonical list of Xboard /api/v1/* paths a client
 // is expected to use through the middleware. These are derived from
 // app/Http/Routes/V1/{Passport,Guest,User,Client}Route.php.
@@ -27,6 +32,10 @@ var XboardPaths = []string{
 	"/api/v1/guest/plan/fetch",
 	"/api/v1/guest/telegram/webhook",
 	"/api/v1/guest/comm/config",
+	// Middleware-local anonymous Crisp workspace configuration. Unlike the
+	// legacy /api/v1/support HTML page, this path is encrypted-only and never
+	// forwards account state or a request to the Xboard backend.
+	CrispSupportConfigPath,
 	// payment/notify is path-parameterised; handled by prefix match below.
 
 	// User
@@ -105,7 +114,8 @@ type Map struct {
 
 // New builds a hash → path map by hashing each known path with `#${password}`.
 // The hash format matches the reference implementation:
-//   sha1_hex(`${path}#${password}`)
+//
+//	sha1_hex(`${path}#${password}`)
 func New(password string, extra ...string) *Map {
 	m := &Map{hashToPath: make(map[string]string, len(XboardPaths)+len(extra))}
 	all := append([]string{}, XboardPaths...)

@@ -93,6 +93,10 @@ func main() {
 		_ = r.SetTrustedProxies(nil)
 	}
 
+	// This must run before CORS: native Crisp config is encrypted-only and
+	// must not acquire a browser-visible OPTIONS response from the global
+	// compatibility CORS policy used by older clients.
+	r.Use(httpmw.RejectPreflightForEncryptedOnlyPath(pm, pathmap.CrispSupportConfigPath))
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     cfg.AllowedOrigins,
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
@@ -127,8 +131,14 @@ func main() {
 	// still override with flag=clash etc.
 	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout, cfg.AgentToken)
 	supportHandler := handler.Support(cfg, bal)
+	supportConfigHandler := handler.SupportConfig(cfg)
 	dispatch := func(c *gin.Context) {
 		switch c.Request.URL.Path {
+		case pathmap.CrispSupportConfigPath:
+			// 原生 iOS 匿名客服配置。只返回闭合 schema 的 provider 归属与
+			// Website ID；handler 会再次强制加密 GET 并拒绝任何登录态。
+			supportConfigHandler(c)
+			return
 		case "/api/v1/support":
 			// 在线客服页 (Crisp): 服务端拿 token 查用户信息, 渲染带身份的
 			// Crisp HTML。从中间件真实 https origin 供出去, SDK 才肯初始化。
@@ -311,9 +321,15 @@ ADMIN_TOKEN=%[3]s
 AGENT_TOKEN=
 
 # Crisp website id for this brand (Crisp dashboard → Settings → Setup).
-# Powers /api/v1/support?token= (in-app live chat with the user's
-# email / 流量 / 套餐 pre-filled for the agent). Leave blank to disable.
+# Powers the legacy /api/v1/support?token= HTML page and the native iOS
+# /api/v1/guest/support/config response. Leave blank to disable Crisp.
 CRISP_WEBSITE_ID=
+
+# Stable non-display id for this provider, used only by the native iOS
+# anonymous config response. Allowed: A-Z a-z 0-9 . _ - (1-64 chars).
+# Missing/invalid values fail only that endpoint closed; legacy clients keep
+# working. Use the same value on every primary/failover endpoint for a brand.
+CRISP_PROVIDER_ID=
 
 # Site / brand name shown to the Crisp agent (= station.json brand, e.g.
 # CucuCloud). Lets one Crisp inbox tell which site a user is from. Optional.
