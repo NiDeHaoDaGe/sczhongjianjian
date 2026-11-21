@@ -352,3 +352,26 @@ client                middleware                       xboard
 
 Phase 1 (this repo) — middleware. Done.
 Phase 2 — Flutter desktop client (Mihomo core). Up next.
+
+## 客户端强制更新（正式版本号）
+
+后台仍填写 `5.1.8`、`5.1.9` 这样的正式版本号，不填写构建号。中间件可在现有 `/api/v1/client/app/getVersion` 响应中补充旧客户端已识别的 `force=1`，同时保留后台原有的版本号。该功能默认关闭。
+
+先发布并验证新安装包，再在各品牌中间件的 `.env` 设置：
+
+```dotenv
+CLIENT_FORCE_UPDATE=true
+CLIENT_UPDATE_DOWNLOAD_PAGE=https://example.com/downloads
+```
+
+`CLIENT_UPDATE_DOWNLOAD_PAGE` 必须换成实际的下载选择页面，提供对应平台、架构和兼容分支的安装包。缺少页面或 URL 无效时，中间件保持原响应，不启用补充逻辑。
+
+旧 Win7、Win10、Linux 客户端共用 `windows_version` 和 `windows_download_url`，且发送的浏览器 UA 相同。因此提高后台 Windows 版本号前，必须先提供这三个平台对应正式版本的包；不能把共享下载字段指向单独的 Win10 安装包。中间件启用后会将各平台下载入口统一指向选择页面。
+
+然后在后台将对应平台版本从 `5.1.8` 改为 `5.1.9`：成功检查更新的现有 5.1.8 客户端可收到必要更新提示；新客户端还会在手动连接、自动连接、托盘及安卓磁贴入口执行版本限制。同版本、降级或构建号变化不触发正式版本强更。
+
+关闭 `CLIENT_FORCE_UPDATE` 可停止本中间件补充强更标记；后台原本已有的强更字段保持原行为。新客户端仅在内存中保留已知更新策略，支持有效服务端响应撤销强更，临时查询失败不会制造新的限制或清除已知限制。断开和退出入口始终保留，已连接隧道不会仅因提示更新而自动断开。
+
+此机制无法修复根本打不开的旧程序，也不能让从未检查版本的客户端立即退出。旧客户端的检查时机沿用已安装代码；更早不支持更新接口的版本仍需手动安装。iOS 继续使用 App Store 更新流程。
+
+测试：`go test ./...` 覆盖原接口兼容、无效配置透传、混淆路径、AES 回包及认证/query 保留；各客户端的 `update_policy_regression.dart` 和 `client_update_test.dart` 覆盖正式版本比较、连接限制、账号隔离和弹窗操作。

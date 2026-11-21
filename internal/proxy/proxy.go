@@ -49,8 +49,9 @@ var stripOutbound = []string{
 // reseller. The injection overwrites any same-name header from the
 // client so an end-user cannot impersonate another reseller by sending
 // their own X-Agent-Token.
-func Handler(bal *Balancer, timeout time.Duration, agentToken string) gin.HandlerFunc {
+func Handler(bal *Balancer, timeout time.Duration, agentToken string, updates ...ClientUpdatePolicy) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		isVersionRequest := c.Request.URL.Path == clientVersionPath
 		bk := bal.Pick()
 		if bk == nil {
 			c.JSON(http.StatusBadGateway, gin.H{"message": "no backend available"})
@@ -92,6 +93,9 @@ func Handler(bal *Balancer, timeout time.Duration, agentToken string) gin.Handle
 		rp.ModifyResponse = func(resp *http.Response) error {
 			for _, h := range stripOutbound {
 				resp.Header.Del(h)
+			}
+			if isVersionRequest && len(updates) != 0 {
+				updates[0].apply(resp)
 			}
 			return nil
 		}

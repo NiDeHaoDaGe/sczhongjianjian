@@ -129,7 +129,9 @@ func main() {
 	// requests fingerprint-match every other API call). Only fills it
 	// in if the client didn't already pass a flag — power users can
 	// still override with flag=clash etc.
-	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout, cfg.AgentToken)
+	proxyHandler := proxy.Handler(bal, cfg.ProxyTimeout, cfg.AgentToken, proxy.ClientUpdatePolicy{
+		Enabled: cfg.ClientForceUpdate, DownloadPage: cfg.ClientUpdateDownloadPage,
+	})
 	supportHandler := handler.Support(cfg, bal)
 	supportConfigHandler := handler.SupportConfig(cfg)
 	dispatch := func(c *gin.Context) {
@@ -299,6 +301,12 @@ HEALTH_CHECK_TIMEOUT_SECONDS=5
 HEALTH_CHECK_PATH=/api/v1/guest/comm/config
 
 PROXY_TIMEOUT_SECONDS=30
+
+# Required client updates use the panel's release numbers (e.g. 5.1.9).
+# Publish all platform installers first. Use a platform-selection page,
+# because old Win7/Win10/Linux clients share the Windows download field.
+CLIENT_FORCE_UPDATE=false
+CLIENT_UPDATE_DOWNLOAD_PAGE=
 
 ALLOWED_ORIGINS=*
 # Set to 127.0.0.1 (or your panel proxy IP/CIDR) when fronted by Nginx

@@ -31,6 +31,10 @@ type Config struct {
 
 	ProxyTimeout time.Duration
 
+	// Opt-in release-number updates; require a platform-selection download page.
+	ClientForceUpdate        bool
+	ClientUpdateDownloadPage string
+
 	AllowedOrigins []string
 	TrustedProxies []string
 
@@ -109,7 +113,9 @@ func Load(envFile ...string) (*Config, error) {
 		HealthCheckTimeout:  time.Duration(getEnvInt("HEALTH_CHECK_TIMEOUT_SECONDS", 5)) * time.Second,
 		HealthCheckPath:     getEnv("HEALTH_CHECK_PATH", "/api/v1/guest/comm/config"),
 
-		ProxyTimeout: time.Duration(getEnvInt("PROXY_TIMEOUT_SECONDS", 30)) * time.Second,
+		ProxyTimeout:             time.Duration(getEnvInt("PROXY_TIMEOUT_SECONDS", 30)) * time.Second,
+		ClientForceUpdate:        getEnvBool("CLIENT_FORCE_UPDATE", false),
+		ClientUpdateDownloadPage: strings.TrimSpace(os.Getenv("CLIENT_UPDATE_DOWNLOAD_PAGE")),
 
 		AllowedOrigins: splitCSV(getEnv("ALLOWED_ORIGINS", "*")),
 		TrustedProxies: splitCSV(getEnv("TRUSTED_PROXIES", "")),
