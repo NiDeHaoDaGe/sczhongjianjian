@@ -22,6 +22,7 @@ type Config struct {
 	SecPassword string
 
 	EncryptedRequestOnly bool
+	AllowLegacyCryptoV1  bool
 	EnablePathMap        bool
 
 	HealthCheckEnabled  bool
@@ -106,6 +107,7 @@ func Load(envFile ...string) (*Config, error) {
 		Port:                 getEnvInt("PORT", 3000),
 		SecPassword:          os.Getenv("SEC_PASSWORD"),
 		EncryptedRequestOnly: getEnvBool("ENCRYPTED_REQUEST_ONLY", false),
+		AllowLegacyCryptoV1:  getEnvBool("ALLOW_LEGACY_CRYPTO_V1", true),
 		EnablePathMap:        getEnvBool("ENABLE_PATH_MAP", true),
 
 		HealthCheckEnabled:  getEnvBool("HEALTH_CHECK_ENABLED", true),

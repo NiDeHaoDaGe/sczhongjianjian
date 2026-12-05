@@ -100,8 +100,8 @@ func main() {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     cfg.AllowedOrigins,
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With", "x-salt", "x-encrypt-response"},
-		ExposeHeaders:    []string{"Content-Length", "x-encrypt-response"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With", "x-salt", "x-encrypt-response", "x-crypto-version"},
+		ExposeHeaders:    []string{"Content-Length", "x-encrypt-response", "x-crypto-version"},
 		AllowCredentials: false,
 		MaxAge:           12 * time.Hour,
 	}))
@@ -169,13 +169,16 @@ func main() {
 
 	// Proxy chain — order matters:
 	//   1. InjectCipher: makes cipher available downstream
-	//   2. Encrypt:      decode salt header, decrypt body/query, resolve path
+	//   2. Encrypt:      select protocol, decrypt body/query, resolve path
 	//   3. ValidatePath: 404 anything not under /api/v1/* (after resolve)
 	//   4. Buffer + maybe-encrypt response wrapper
 	//   5. Dispatcher: middleware-local handler OR reverse proxy
 	chain := []gin.HandlerFunc{
 		httpmw.InjectCipher(cph),
-		httpmw.Encrypt(cph, pm, cfg.EncryptedRequestOnly),
+		httpmw.EncryptWithOptions(cph, pm, httpmw.EncryptOptions{
+			RequireEncrypted: cfg.EncryptedRequestOnly,
+			AllowLegacyV1:    cfg.AllowLegacyCryptoV1,
+		}),
 		httpmw.ValidatePath(),
 		httpmw.BufferAndMaybeEncrypt(),
 		dispatch,
@@ -291,8 +294,10 @@ BACKEND_URLS=https://CHANGE-ME.example.com
 
 SEC_PASSWORD=%s
 
-# Reject plaintext (no x-salt) requests once your client is confirmed.
+# Reject plaintext requests once your client is confirmed to encrypt.
 ENCRYPTED_REQUEST_ONLY=false
+# Accept legacy v1 encrypted requests using x-salt.
+ALLOW_LEGACY_CRYPTO_V1=true
 ENABLE_PATH_MAP=true
 
 HEALTH_CHECK_ENABLED=true
