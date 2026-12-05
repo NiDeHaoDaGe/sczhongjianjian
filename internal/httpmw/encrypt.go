@@ -32,43 +32,69 @@ func RejectPreflightForEncryptedOnlyPath(pm *pathmap.Map, protectedPath string) 
 const (
 	HeaderSalt            = "x-salt"
 	HeaderEncryptResponse = "x-encrypt-response"
+	HeaderCryptoVersion   = "x-crypto-version"
 )
 
 // ctxKey is used to stash decoded state on the gin context.
 type ctxKey string
 
 const (
-	ctxIV          ctxKey = "mw.iv"
-	ctxEncrypted   ctxKey = "mw.encrypted"
-	ctxNeedRespEnc ctxKey = "mw.need_resp_encrypt"
+	ctxIV            ctxKey = "mw.iv"
+	ctxEncrypted     ctxKey = "mw.encrypted"
+	ctxNeedRespEnc   ctxKey = "mw.need_resp_encrypt"
+	ctxCryptoVersion ctxKey = "mw.crypto_version"
 )
 
-// Encrypt returns a middleware that:
-//   - when `x-salt` is present, decrypts the body and query values, then
-//     resolves the obfuscated pathname (sha1 → real path)
-//   - when `x-encrypt-response` is "1"/"true", records that the response
-//     body must be encrypted with the same iv before being written.
-//
-// If `requireEncrypted` is true, plain-text requests are rejected with 403.
+type EncryptOptions struct {
+	RequireEncrypted bool
+	AllowLegacyV1    bool
+}
+
+// Encrypt decrypts requests and allows legacy v1 clients.
 func Encrypt(c *crypto.Cipher, pm *pathmap.Map, requireEncrypted bool) gin.HandlerFunc {
+	return EncryptWithOptions(c, pm, EncryptOptions{RequireEncrypted: requireEncrypted, AllowLegacyV1: true})
+}
+
+// EncryptWithOptions decrypts requests, resolves obfuscated paths, and records
+// the protocol for response encryption.
+func EncryptWithOptions(c *crypto.Cipher, pm *pathmap.Map, opts EncryptOptions) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
+		version := strings.TrimSpace(ctx.GetHeader(HeaderCryptoVersion))
 		saltHeader := ctx.GetHeader(HeaderSalt)
 		encryptResp := isTruthy(ctx.GetHeader(HeaderEncryptResponse))
 
-		if saltHeader == "" {
-			// /api/v1/support 是 app 内 webview (浏览器) 直接加载的, 没法做
-			// x-salt 加密, 所以即使 EncryptedRequestOnly 也放行明文 —— 否则
-			// 加密品牌 (cu.k 等) 的在线客服页打不开。
-			if requireEncrypted && ctx.Request.URL.Path != "/api/v1/support" {
+		var protocol int
+		var iv []byte
+		var decrypt func(string) ([]byte, error)
+		switch version {
+		case "2":
+			protocol = 2
+			decrypt = c.DecryptV2
+		case "", "1":
+			if saltHeader == "" {
+				// 客服 WebView 直接加载 /api/v1/support，需要保留明文访问。
+				if version == "1" || (opts.RequireEncrypted && ctx.Request.URL.Path != "/api/v1/support") {
+					RespondNotFound(ctx)
+					return
+				}
+				ctx.Next()
+				return
+			}
+			if !opts.AllowLegacyV1 {
 				RespondNotFound(ctx)
 				return
 			}
-			ctx.Next()
-			return
-		}
-
-		iv, err := crypto.DecodeIV(saltHeader)
-		if err != nil {
+			var err error
+			iv, err = crypto.DecodeIV(saltHeader)
+			if err != nil {
+				RespondNotFound(ctx)
+				return
+			}
+			protocol = 1
+			decrypt = func(value string) ([]byte, error) {
+				return c.Decrypt(value, iv)
+			}
+		default:
 			RespondNotFound(ctx)
 			return
 		}
@@ -82,7 +108,7 @@ func Encrypt(c *crypto.Cipher, pm *pathmap.Map, requireEncrypted bool) gin.Handl
 
 		// Decrypt query string values.
 		if rawQuery := ctx.Request.URL.RawQuery; rawQuery != "" {
-			if decrypted, err := decryptQuery(c, rawQuery, iv); err == nil {
+			if decrypted, err := decryptQuery(rawQuery, decrypt, protocol == 1); err == nil {
 				ctx.Request.URL.RawQuery = decrypted
 			} else {
 				RespondNotFound(ctx)
@@ -100,7 +126,7 @@ func Encrypt(c *crypto.Cipher, pm *pathmap.Map, requireEncrypted bool) gin.Handl
 			}
 			body = bytes.TrimSpace(body)
 			if len(body) > 0 {
-				plain, err := c.Decrypt(string(body), iv)
+				plain, err := decrypt(string(body))
 				if err != nil {
 					RespondNotFound(ctx)
 					return
@@ -116,12 +142,16 @@ func Encrypt(c *crypto.Cipher, pm *pathmap.Map, requireEncrypted bool) gin.Handl
 			}
 		}
 
-		// Persist iv & flags for the response writer wrapper.
-		ctx.Set(string(ctxIV), iv)
+		// Persist the protocol and flags for the response writer wrapper.
+		if protocol == 1 {
+			ctx.Set(string(ctxIV), iv)
+		}
+		ctx.Set(string(ctxCryptoVersion), protocol)
 		ctx.Set(string(ctxEncrypted), true)
 		ctx.Set(string(ctxNeedRespEnc), encryptResp)
 
 		// Strip headers that must not leak to the upstream.
+		ctx.Request.Header.Del(HeaderCryptoVersion)
 		ctx.Request.Header.Del(HeaderSalt)
 		ctx.Request.Header.Del(HeaderEncryptResponse)
 
@@ -136,9 +166,10 @@ func EncryptResponseBody(ctx *gin.Context, body []byte) ([]byte, bool, error) {
 	if wantEncrypt != true {
 		return body, false, nil
 	}
+	version := ctx.GetInt(string(ctxCryptoVersion))
 	ivAny, _ := ctx.Get(string(ctxIV))
 	iv, _ := ivAny.([]byte)
-	if len(iv) != crypto.IVLength {
+	if version != 2 && len(iv) != crypto.IVLength {
 		return body, false, errors.New("missing iv for response encryption")
 	}
 	cAny, _ := ctx.Get(string(ctxCipher))
@@ -146,7 +177,13 @@ func EncryptResponseBody(ctx *gin.Context, body []byte) ([]byte, bool, error) {
 	if cph == nil {
 		return body, false, errors.New("missing cipher for response encryption")
 	}
-	enc, err := cph.Encrypt(body, iv)
+	var enc string
+	var err error
+	if version == 2 {
+		enc, err = cph.EncryptV2(body)
+	} else {
+		enc, err = cph.Encrypt(body, iv)
+	}
 	if err != nil {
 		return body, false, err
 	}
@@ -170,7 +207,7 @@ func IsEncrypted(ctx *gin.Context) bool {
 	return ok && v == true
 }
 
-func decryptQuery(c *crypto.Cipher, rawQuery string, iv []byte) (string, error) {
+func decryptQuery(rawQuery string, decrypt func(string) ([]byte, error), allowPlaintext bool) (string, error) {
 	values, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return "", err
@@ -182,8 +219,11 @@ func decryptQuery(c *crypto.Cipher, rawQuery string, iv []byte) (string, error) 
 				out.Add(k, v)
 				continue
 			}
-			plain, err := c.Decrypt(v, iv)
+			plain, err := decrypt(v)
 			if err != nil {
+				if !allowPlaintext {
+					return "", err
+				}
 				// Tolerate unencrypted query values (e.g. cache-busting params).
 				out.Add(k, v)
 				continue

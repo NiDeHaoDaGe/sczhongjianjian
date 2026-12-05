@@ -1,0 +1,50 @@
+{
+  "secret": "synthetic-wire-v2-test-secret-01",
+  "derived_key_hex": "02c4883966a7af6398bc31f6d7a5785d",
+  "v2_request": {
+    "real_path": "/api/v1/user/getSubscribe",
+    "obfuscated_path": "/68ea82cfaf4eeaf151a8ebc1e97bb1b9bc49597a",
+    "query": [
+      {
+        "key": "flag",
+        "plaintext": "meta",
+        "nonce_hex": "000102030405060708090a0b",
+        "ciphertext_b64": "AAECAwQFBgcICQoLe3z+ITYpLOSrtszBQvVIm/PfVtA="
+      },
+      {
+        "key": "lang",
+        "plaintext": "zh",
+        "nonce_hex": "0c0d0e0f1011121314151617",
+        "ciphertext_b64": "DA0ODxAREhMUFRYXWRySVLZbZ8icAeLWhew0pi6t"
+      }
+    ],
+    "body_plaintext": "{\"email\":\"demo@example.test\",\"password\":\"synthetic-pass\"}",
+    "body_nonce_hex": "18191a1b1c1d1e1f20212223",
+    "body_ciphertext_b64": "GBkaGxwdHh8gISIjLph9Mmeq84X11J+8YOKf4U0F34aWMIEnVeCDjC4JfeZV+Goqy+O6nXyWJtbHHN7yYGK6nKY9osF51AZlPFMVxxB7ge+cOEZziQ=="
+  },
+  "v2_response": {
+    "plaintext": "{\"data\":{\"token\":\"tok-v2\",\"plan\":\"pro\"}}",
+    "nonce_hex": "2425262728292a2b2c2d2e2f",
+    "ciphertext_b64": "JCUmJygpKissLS4v40yXG+f9rl/PJoso6UuQL73unAEfv8uP5q6XpKWHY7jHYh/yYe6d6aACbx6kTEYo5QawZ1luJcM="
+  },
+  "v1_legacy": {
+    "iv_hex": "303132333435363738393a3b",
+    "x_salt_b64": "MDEyMzQ1Njc4OTo7",
+    "request_body_plaintext": "{\"email\":\"legacy@example.test\"}",
+    "request_body_ciphertext_b64": "K71A6uJPHRMeJ58uQQYfU/fAAOAfZYRB+2Q9jg4KXaT4aalr6PYbzg+SOrnd/fs=",
+    "response_plaintext": "{\"data\":{\"token\":\"tok-v1\"}}",
+    "response_ciphertext_b64": "K71B5vdHUwtfJ4ckTQISCI2HDO4ZOJ4V920l4t5j2U8FiFTl4adctCHnUQ=="
+  },
+  "rejected_cases": {
+    "unsupported_version_headers": [
+      "0",
+      "3",
+      "v2",
+      "abc"
+    ],
+    "truncated_v2_payload_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "invalid_base64": "!!!not-base64!!!",
+    "tampered_v2_payload_b64": "JCUmJygpKissLS4v4kyXG+f9rl/PJoso6UuQL73unAEfv8uP5q6XpKWHY7jHYh/yYe6d6aACbx6kTEYo5QawZ1luJcM=",
+    "v1_payload_as_v2_b64": "K71B5vdHUwtfJ4ckTQISCI2HDO4ZOJ4V920l4t5j2U8FiFTl4adctCHnUQ=="
+  }
+}

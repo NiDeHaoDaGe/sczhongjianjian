@@ -56,10 +56,12 @@ func BufferAndMaybeEncrypt() gin.HandlerFunc {
 		if encrypted {
 			original.Header().Set("Content-Type", "text/plain")
 			original.Header().Set(HeaderEncryptResponse, "1")
+			if ctx.GetInt(string(ctxCryptoVersion)) == 2 {
+				original.Header().Set(HeaderCryptoVersion, "2")
+			}
 		}
-		// Aggressive no-cache — every response is keyed off a per-request
-		// IV, so any caching layer (CDN / nginx proxy_cache) that serves
-		// the same body to a different client would break the protocol.
+		// Keep intermediaries from replaying a response with another
+		// request's encryption settings.
 		original.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 		original.Header().Set("Pragma", "no-cache")
 		original.Header().Set("Expires", "0")
